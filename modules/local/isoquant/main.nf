@@ -9,7 +9,7 @@ process ISOQUANT {
 
     input:
     tuple val(meta), path(bam), path(index)
-    path genome
+    tuple val(meta2), path(genome), path(fai)
     path annotation
 
     when:
