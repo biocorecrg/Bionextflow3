@@ -700,7 +700,7 @@ bedRmod_tracks <- function (data, output_name, color, methods, organism = "", as
   if (!dir.exists("./BedRmod_tracks")){
     dir.create("BedRmod_tracks", showWarnings = FALSE)
   }
-  print(data)
+
   for (i in 4:(ncol(data))){
     #Sliced dataset:
     subset_data <- data.frame(Chr = data[,1], Start = data[,2], End = data[,3], Score = as.numeric(data[,i]))
