@@ -1,28 +1,12 @@
-# This will do biocorecrg/deseq2:2023_1
-FROM bioconductor/bioconductor_docker:RELEASE_3_14
+# This builds ghcr.io/biocorecrg/biocorecrg_deseq
+FROM bioconductor/bioconductor_docker:RELEASE_3_20
 
-# File Author / Maintainer
-MAINTAINER Luca Cozzuto <lucacozzuto@gmail.com> 
+LABEL org.opencontainers.image.authors="Luca Cozzuto <lucacozzuto@gmail.com>"
+
+RUN Rscript -e "options(timeout = 300); BiocManager::install(c('GenomicRanges', 'SummarizedExperiment', 'annotate', 'genefilter', 'geneplotter', 'DESeq2', 'tximport', 'pheatmap', 'GEOquery', 'Biobase', 'affy', 'limma', 'ggplot2', 'ggdendro', 'ggrepel', 'AnnotationDbi', 'hgu133plus2.db', 'hexbin', 'dendextend', 'sva', 'EnhancedVolcano'), ask=FALSE, update=FALSE)"
+
+RUN Rscript -e "options(timeout = 300); install.packages(c('openxlsx', 'argparse', 'tidyr', 'tidyverse', 'yaml'), Ncpus=4)"
 
 COPY modules/local/de_analysis/resources/usr/bin/functions.R /functions.R
 
-RUN Rscript -e "BiocManager::install(c('GenomicRanges', 'SummarizedExperiment', 'genefilter', 'geneplotter'))"
-RUN Rscript -e "BiocManager::install(c('DESeq2', 'tximport', 'pheatmap'), dependencies=TRUE)"
-RUN Rscript -e "BiocManager::install(c('GEOquery', 'Biobase', 'affy', 'limma', 'ggplot2', 'ggdendro', 'AnnotationDbi', 'hgu133plus2.db', 'hexbin', 'dendextend','sva'), dependencies=TRUE)"
-
-RUN Rscript -e "devtools::install_github('zhangyuqing/sva-devel')"
-
-RUN Rscript -e "install.packages('openxlsx')"
-
-RUN Rscript -e "BiocManager::install('EnhancedVolcano')"
-
-RUN Rscript -e "install.packages('argparse')" 
-
-RUN Rscript -e "install.packages('tidyr')"
-
-RUN Rscript -e "install.packages('tidyverse')"
-
-RUN Rscript -e "install.packages('yaml')"
-
-
-
+RUN Rscript -e "pkgs <- c('argparse', 'stringr', 'DESeq2', 'tximport', 'pheatmap', 'yaml', 'tidyverse', 'dplyr', 'tidyr', 'ggrepel', 'sva', 'openxlsx', 'EnhancedVolcano'); for (p in pkgs) library(p, character.only = TRUE); stopifnot(exists('ComBat_seq', where = asNamespace('sva'))); source('/functions.R'); cat('All required R packages and /functions.R verified.\n')"

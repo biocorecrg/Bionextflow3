@@ -135,23 +135,36 @@ makeDDSFromMatrix <- function(input, desc, field) {
 }
 
 
+# Read a samplesheet or legacy desc.txt (auto-detect TSV vs CSV)
+readSampleTable <- function(desc_exp) {
+	first_line <- readLines(desc_exp, n = 1, warn = FALSE)
+	sep <- if (length(first_line) > 0 && grepl("\t", first_line, fixed = TRUE)) "\t" else ","
+	read.table(desc_exp, sep = sep, header = TRUE, stringsAsFactors = FALSE, check.names = FALSE, comment.char = "")
+}
+
 #Make coldata for DESEq2
 makeColData <- function(desc_exp, fn) {
-	desc_data<-read.table(desc_exp, sep="\t", header=T)
-	
-	coldata<-desc_data[match(fn, desc_data$file),]
+	desc_data <- readSampleTable(desc_exp)
+	id_col <- if ("sample" %in% names(desc_data)) "sample" else if ("file" %in% names(desc_data)) "file" else names(desc_data)[1]
+	ids <- trimws(as.character(desc_data[[id_col]]))
+	idx <- match(fn, ids)
+	if (any(is.na(idx))) {
+		stop(paste("Samples missing from", desc_exp, ":", paste(fn[is.na(idx)], collapse = ", ")))
+	}
+	coldata <- desc_data[idx, , drop = FALSE]
 
-	# Remove whitespace
-	desc_data$condition <- trimws(desc_data$condition)
+	# Drop read-path columns so local paths or iRODS URIs never enter PCA/DESeq2/plots
+	drop_cols <- c("fastq_1", "fastq_2", "file_1", "file_2", "fastq", "file_path", "read_1", "read_2")
+	coldata <- coldata[, setdiff(names(coldata), drop_cols), drop = FALSE]
 
-	# Convert to factor
-	desc_data$condition <- as.factor(desc_data$condition)
+	if ("condition" %in% names(coldata)) {
+		coldata$condition <- as.factor(trimws(as.character(coldata$condition)))
+	}
 
-	row.names(coldata)<-fn
+	row.names(coldata) <- fn
 	if ("group" %in% names(coldata)) {
 		stop("****** 'group' cannot be in the names of the description file, please change it ******")
 	}
-	all(rownames(coldata) == colnames(counts))
 	return(coldata)
 }
 
@@ -438,7 +451,8 @@ gene_expression_yaml <- function(norm_counts, genes, desc, intgroup = "condition
   )
   
   ## ---- Build file → condition lookup ----
-  condition_map <- setNames(desc[[intgroup]], desc$file)
+  id_col <- if ("sample" %in% names(desc)) "sample" else if ("file" %in% names(desc)) "file" else names(desc)[1]
+  condition_map <- setNames(desc[[intgroup]], desc[[id_col]])
   
   ## ---- Build YAML structure ----
   yaml_list <- list()
@@ -575,21 +589,192 @@ create_pca_data <- function(vsd, condition, pcnum, colors) {
 	pca_data <- p[["data"]]
 	pca_variance <- p[["variance"]]
 
-	# Generate distinct colors dynamically for the factor levels of the condition column 
-	unique_vals<- unique(pca_data[[condition]])
+	# Generate distinct colors dynamically for the factor levels of the condition column
+	cond_vals <- as.character(pca_data[[condition]])
+	cond_vals[is.na(cond_vals)] <- "NA"
+	unique_vals <- unique(cond_vals)
 	num_unique <- length(unique_vals)
 
-	# Generate distinct colors dynamically
-	color_palette <- colors # Creates distinct colors
+	# Generate distinct colors dynamically (recycle if more levels than palette)
+	color_palette <- rep_len(colors, num_unique)
 
 	# Create a lookup table
-	color_map <- setNames(color_palette[1:num_unique], unique_vals)
+	color_map <- setNames(color_palette, unique_vals)
 
 	# Add a new column 'color' to pca_data
-	pca_data$color <- color_map[pca_data[[condition]]]
+	pca_data$color <- unname(color_map[cond_vals])
 
+	# Include all additional sample annotation columns from colData(vsd)
+	coldata_df <- as.data.frame(colData(vsd))
+	matched_idx <- match(as.character(pca_data$name), rownames(coldata_df))
+	reserved_cols <- c("file", "sample", "fastq_1", "fastq_2", "file_1", "file_2", "fastq", "file_path", "read_1", "read_2", "sample_name", "sizeFactor", "replaceable", "name", "group", "color", colnames(pca_data))
+	candidate_cols <- setdiff(colnames(coldata_df), reserved_cols)
+	candidate_cols <- candidate_cols[!grepl("^PC[0-9]+$", candidate_cols)]
+
+	sample_names_norm <- trimws(as.character(pca_data$name))
+	extra_kept <- character(0)
+	for (col_name in candidate_cols) {
+		col_vals <- coldata_df[[col_name]][matched_idx]
+		col_vals_norm <- trimws(as.character(col_vals))
+		non_na <- !is.na(col_vals_norm) & !is.na(sample_names_norm)
+		if (any(non_na) && all(col_vals_norm[non_na] == sample_names_norm[non_na])) {
+			next
+		}
+		pca_data[[col_name]] <- col_vals
+		extra_kept <- c(extra_kept, col_name)
+	}
+
+	pc_cols <- grep("^PC[0-9]+$", colnames(pca_data), value = TRUE)
+	ordered_cols <- unique(c("group", condition, extra_kept, "name", pc_cols, "color"))
+	ordered_cols <- c(ordered_cols, setdiff(colnames(pca_data), ordered_cols))
+	pca_data <- pca_data[, ordered_cols, drop = FALSE]
 
 	return(list(data = pca_data, variance = pca_variance))
+}
+
+# Export selected gene expression values (long TSV) for interactive MultiQC visualization
+export_genes_expression <- function(expr_mat, dds, genes_desc, genes_raw, out_file, colors, condition) {
+	genes_req <- trimws(as.character(genes_raw))
+	genes_req <- genes_req[nzchar(genes_req)]
+	if (length(genes_req) == 0) {
+		return(invisible(NULL))
+	}
+
+	g_id_raw <- as.character(genes_desc$gene.id)
+	g_name_raw <- as.character(genes_desc$gene.name)
+	gene_name_norm <- normalize_gene_name(g_name_raw)
+	gene_id_norm <- normalize_gene_name(g_id_raw)
+	gene_id_novers_norm <- normalize_gene_name(sub("\\..*$", "", g_id_raw))
+	expr_rownames <- rownames(expr_mat)
+
+	matched_ids <- character(0)
+	matched_names <- character(0)
+	missing_queries <- character(0)
+
+	for (q in genes_req) {
+		q_norm <- normalize_gene_name(q)
+		if (!nzchar(q_norm)) {
+			next
+		}
+		idx <- which(gene_name_norm == q_norm & (g_id_raw %in% expr_rownames))
+		if (length(idx) == 0) {
+			idx <- which((gene_id_norm == q_norm | gene_id_novers_norm == q_norm) & (g_id_raw %in% expr_rownames))
+		}
+		if (length(idx) == 0) {
+			missing_queries <- c(missing_queries, q)
+			next
+		}
+		for (i in idx) {
+			gid <- g_id_raw[i]
+			if (!(gid %in% matched_ids)) {
+				gname <- trimws(g_name_raw[i])
+				if (is.na(gname) || !nzchar(gname)) {
+					gname <- gid
+				}
+				matched_ids <- c(matched_ids, gid)
+				matched_names <- c(matched_names, gname)
+			}
+		}
+	}
+
+	if (length(matched_ids) == 0) {
+		warning(paste0("Gene names: [", paste(genes_req, collapse = ", "), "] NOT found or filtered out in ", out_file))
+		return(invisible(NULL))
+	}
+	message(paste0("Found genes for ", out_file, ": [", paste(matched_names, collapse = ", "), "]"))
+	if (length(missing_queries) > 0) {
+		warning(paste0("Requested genes not found or filtered out by min_count: [", paste(missing_queries, collapse = ", "), "]"))
+	}
+
+	sub_mat <- expr_mat[matched_ids, , drop = FALSE]
+	dup_names <- unique(matched_names[duplicated(matched_names)])
+	display_names <- ifelse(matched_names %in% dup_names, paste0(matched_names, " (", matched_ids, ")"), matched_names)
+
+	sample_ids <- colnames(sub_mat)
+	coldata_df <- as.data.frame(colData(dds))
+	matched_sidx <- match(sample_ids, rownames(coldata_df))
+
+	if (condition %in% colnames(coldata_df)) {
+		cond_vals <- as.character(coldata_df[[condition]][matched_sidx])
+	} else {
+		cond_vals <- rep("NA", length(sample_ids))
+	}
+	cond_vals[is.na(cond_vals) | !nzchar(trimws(cond_vals))] <- "NA"
+
+	unique_vals <- unique(cond_vals)
+	color_palette <- rep_len(colors, length(unique_vals))
+	color_map <- setNames(color_palette, unique_vals)
+	sample_colors <- unname(color_map[cond_vals])
+
+	reserved_cols <- c("gene_id", "gene_name", "sample", "group", "value", "color", "file", "fastq_1", "fastq_2", "file_1", "file_2", "fastq", "file_path", "read_1", "read_2", "sample_name", "sizeFactor", "replaceable")
+	candidate_cols <- setdiff(colnames(coldata_df), reserved_cols)
+	candidate_cols <- candidate_cols[!grepl("^PC[0-9]+$", candidate_cols)]
+	candidate_cols <- unique(c(intersect(condition, candidate_cols), candidate_cols))
+
+	sample_names_norm <- trimws(as.character(sample_ids))
+	annot_list <- list()
+	for (col_name in candidate_cols) {
+		col_vals <- coldata_df[[col_name]][matched_sidx]
+		col_vals_norm <- trimws(as.character(col_vals))
+		non_na <- !is.na(col_vals_norm) & !is.na(sample_names_norm)
+		if (any(non_na) && all(col_vals_norm[non_na] == sample_names_norm[non_na])) {
+			next
+		}
+		clean_vals <- ifelse(is.na(col_vals) | !nzchar(col_vals_norm), "NA", gsub("[\t\r\n]+", " ", col_vals_norm))
+		annot_list[[col_name]] <- clean_vals
+	}
+
+	n_g <- length(matched_ids)
+	n_s <- length(sample_ids)
+	vals <- as.numeric(t(sub_mat))
+	vals <- ifelse(is.finite(vals), round(vals, 4), NA_real_)
+
+	out_df <- data.frame(
+		gene_id = rep(matched_ids, each = n_s),
+		gene_name = rep(display_names, each = n_s),
+		sample = rep(sample_ids, times = n_g),
+		group = rep(cond_vals, times = n_g),
+		value = vals,
+		color = rep(sample_colors, times = n_g),
+		stringsAsFactors = FALSE
+	)
+	for (col_name in names(annot_list)) {
+		out_df[[col_name]] <- rep(annot_list[[col_name]], times = n_g)
+	}
+
+	write.table(out_df, file = out_file, sep = "\t", quote = FALSE, row.names = FALSE)
+	invisible(out_df)
+}
+
+create_genes_expression_tables <- function(dds, gene_list, groups, desc_genes, prefix = "", colors, condition, vsd = NULL) {
+	genes_raw <- unlist(strsplit(gene_list, ","))
+	if (is.null(vsd)) {
+		vsd <- makeVST(dds, FALSE)
+	}
+	vst_mat <- assay(vsd)
+
+	norm <- counts(dds, normalized = TRUE)
+	norm_log <- log2(norm + 1)
+
+	pfx <- if (nzchar(prefix)) paste0(prefix, "_") else ""
+	export_genes_expression(
+		expr_mat = vst_mat,
+		dds = dds,
+		genes_desc = desc_genes,
+		genes_raw = genes_raw,
+		out_file = paste0(pfx, "vst_genes_expression.tsv"),
+		colors = colors,
+		condition = condition
+	)
+	export_genes_expression(
+		expr_mat = norm_log,
+		dds = dds,
+		genes_desc = desc_genes,
+		genes_raw = genes_raw,
+		out_file = paste0(pfx, "log2_deseq_norm_genes_expression.tsv"),
+		colors = colors,
+		condition = condition
+	)
 }
 
 create_genes_boxplots <- function(dds, gene_list, groups,desc_genes, prefix, colors, condition) {
@@ -625,10 +810,10 @@ write.table(x, "gsea_deseq2_normalized_counts.txt", quote=F, col.names=T, row.na
 
 ########## write cls file for GSEA for cell condition
 
-sampleTable <- read.table(args$Desc_exp, sep="\t", header=T)
+sampleTable <- readSampleTable(desc)
 
 # Extract values from the condition column
-conditions     <- sampleTable$condition
+conditions     <- if (condition %in% names(sampleTable)) sampleTable[[condition]] else sampleTable$condition
 ordered_conditions <- sort(conditions)
 n_samples      <- length(ordered_conditions)
 unique_conds   <- unique(ordered_conditions)   # preserves order of first appearance

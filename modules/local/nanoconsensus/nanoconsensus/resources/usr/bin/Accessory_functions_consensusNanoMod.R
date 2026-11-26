@@ -11,8 +11,8 @@ read_gzipped <- function(input_file) {
 	return(input)
 }
 
-read_tab_file <- function(input_file) {
-    file_content <- read.delim(read_gzipped(input_file))
+read_tab_file <- function(input_file, header = TRUE) {
+    file_content <- read.delim(read_gzipped(input_file), header = header)
 	return(file_content)
 }
 
@@ -31,7 +31,7 @@ epinano_processing <- function(sample_file, ivt_file, initial_position, final_po
   sample <- subset(sample, pos<=final_position)
   sample$reference <- paste(sample$X.Ref, sample$pos, sep='_')
   sample$Difference <- as.numeric(sample$mis)+as.numeric(sample$ins)+as.numeric(sample$del)
-
+  
   #Extract coverage information before column filtering
   sample_coverage <- data.frame(Position = sample$pos, Coverage = sample$cov, stringsAsFactors = FALSE)
 
@@ -44,7 +44,7 @@ epinano_processing <- function(sample_file, ivt_file, initial_position, final_po
   ivt <- subset(ivt, pos<=final_position)
   ivt$reference <- paste(ivt$X.Ref, ivt$pos, sep='_')
   ivt$Difference <- as.numeric(ivt$mis)+as.numeric(ivt$ins)+as.numeric(ivt$del)
-
+  
   #Extract coverage information from ivt before column filtering
   ivt_coverage <- data.frame(Position = ivt$pos, Coverage = ivt$cov, stringsAsFactors = FALSE)
 
@@ -73,10 +73,15 @@ epinano_processing <- function(sample_file, ivt_file, initial_position, final_po
 
     plotting_positions$Difference <- abs(as.numeric(plotting_positions$Difference_sample) - as.numeric(plotting_positions$Difference_IVT))
     plotting_positions$Feature <- "Epinano"
+
     plotting_positions <- plotting_positions[,c(4,2,8,9)]
 
     #Calculate the threshold:
     threshold <- median(plotting_positions$Difference, na.rm = TRUE)
+
+    if (threshold == 0){
+        threshold <- median(subset(plotting_positions, Difference > 0)$Difference, na.rm = TRUE)
+    }
 
     #Calculate fold change and re-order:
     plotting_positions$Score <- plotting_positions$Difference/threshold
@@ -102,13 +107,14 @@ epinano_processing <- function(sample_file, ivt_file, initial_position, final_po
   return(list(plotting_positions, significant_positions, coverage_data))
 }
 
-bedmethyl_processing <- function(sample_file, initial_position, final_position, MZS_thr, chr, exclude_SNP, Coverage, feature) {
+bedmethyl_processing <- function(sample_file, initial_position, final_position, MZS_thr, chr, exclude_SNP, Coverage, feature, strand) {
   #Import data:
-  sample <- read_tab_file(sample_file)
+  sample <- read_tab_file(sample_file, header = FALSE)
 
     if (nrow(sample)>0) {
       #Apply some filters and labels:
       sample$Feature <- feature
+      sample <- sample[sample[,6]==strand,]
       sample <- sample[sample[,10]>=Coverage,c(1,2,10,5,12)]
       colnames(sample) <- c('Chr', 'Position', 'Coverage', 'KS', 'Feature')
 
@@ -350,39 +356,79 @@ overlapping_GRobjects <- function(GRange_object_1, GRange_object_2, length_objec
 
 }
 
-extract_kmers <- function (bedfile, fasta) {
+#extract_kmers <- function (bedfile, fasta) {
   #Create Temp files:
-  a.file=tempfile()
-  out=tempfile()
+#  a.file=tempfile()
+#  out=tempfile()
 
   #Format the ranges to obtain 9-mers, centered in the 5mer identified by NanoMod - REMEMBER: bedtools understands bed files as 0-based!
-  bedfile$Start <- bedfile$Start-3
-  bedfile$End <- bedfile$End+2
-
+#  bedfile$Start <- bedfile$Start-3
+#  bedfile$End <- bedfile$End+2
+  
   #Write formatted dataframes to tempfile
-  write.table(bedfile,file=a.file,quote=F,sep="\t",col.names=F,row.names=F)
+#  write.table(bedfile,file=a.file,quote=F,sep="\t",col.names=F,row.names=F)
 
   #Create the command for the bedtools command and execute it:
-  command=paste("bedtools getfasta -fi", fasta, "-bed",a.file,"-tab >",out,sep=" ")
-  try(system(command))
+#  command=paste("bedtools getfasta -fi", fasta, "-bed",a.file,"-tab >",out,sep=" ")
+#  try(system(command))
 
   #Save results into a dataframe:
-  res=read.table(out,header=F)
+#  res=read.table(out,header=F)
 
   #Check if there is the RRACH motif using regular expressions:
-  motif <- c()
-  pattern <- "([A|G]{2})AC([A|C|T]{1})"
+#  motif <- c()
+#  pattern <- "([A|G]{2})AC([A|C|T]{1})"
 
-  for (i in 1:nrow(res)) {
-    motif <- c(motif,str_detect(res$V2[i], pattern))
-  }
+#  for (i in 1:nrow(res)) {
+#    motif <- c(motif,str_detect(res$V2[i], pattern))
+#  }
 
   #Add new columns:
-  colnames(res) <- c('Data', 'Kmer')
-  res$RRACH_motif <- motif
+#  colnames(res) <- c('Data', 'Kmer')
+#  res$RRACH_motif <- motif
 
-  return(list(res$Kmer, res$RRACH_motif))
+#  return(list(res$Kmer, res$RRACH_motif))
 
+#}
+
+extract_kmers <- function(bedfile, fasta) {
+  a.file <- tempfile(fileext = ".bed")
+  out    <- tempfile()
+
+  # 9-mers centred on the NanoMod 5-mer (BED is 0-based, half-open)
+  bed <- data.frame(
+    chr   = bedfile[[1]],
+    start = as.integer(bedfile$Start - 3L),
+    end   = as.integer(bedfile$End + 2L)
+  )
+
+  # Sanity checks before calling bedtools
+  bad <- which(is.na(bed$start) | bed$start < 0 | bed$start >= bed$end)
+  if (length(bad) > 0) {
+    stop("Invalid BED rows (e.g. ", paste(head(bad), collapse = ", "),
+         "): negative start or start >= end after extending the window.")
+  }
+
+  write.table(format(bed, scientific = FALSE, trim = TRUE), file = a.file,
+              quote = FALSE, sep = "\t", col.names = FALSE, row.names = FALSE)
+
+  status <- system2("bedtools",
+                    c("getfasta", "-fi", fasta, "-bed", a.file, "-tab"),
+                    stdout = out)
+  if (status != 0) stop("bedtools getfasta failed (exit code ", status, ")")
+
+  res <- read.table(out, header = FALSE, col.names = c("Data", "Kmer"),
+                    stringsAsFactors = FALSE)
+
+  if (nrow(res) != nrow(bed)) {
+    stop("bedtools returned ", nrow(res), " sequences for ", nrow(bed), " regions")
+  }
+
+  # RRACH motif: [AG][AG]AC[ACT]
+  res$RRACH_motif <- stringr::str_detect(toupper(res$Kmer), "[AG]{2}AC[ACT]")
+
+  unlink(c(a.file, out))
+  list(res$Kmer, res$RRACH_motif)
 }
 
 overwrite_NaNs <- function (input) {
@@ -654,7 +700,7 @@ bedRmod_tracks <- function (data, output_name, color, methods, organism = "", as
   if (!dir.exists("./BedRmod_tracks")){
     dir.create("BedRmod_tracks", showWarnings = FALSE)
   }
-  
+  print(data)
   for (i in 4:(ncol(data))){
     #Sliced dataset:
     subset_data <- data.frame(Chr = data[,1], Start = data[,2], End = data[,3], Score = as.numeric(data[,i]))

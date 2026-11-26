@@ -99,7 +99,7 @@ features_to_parse <- c('baseQ', 'nanoRMS_SI', 'nanoRMS_DT', 'nanoRMS_SD')
 for (i in seq(1,length(files_to_parse))){
   print(paste(features_to_parse[i],'data', sep="_"))
   if (file.exists(files_to_parse[i])) {
-    assign(paste(features_to_parse[i],'data', sep="_"), bedmethyl_processing(files_to_parse[i], args$Initial_position, args$Final_position, args$MZS_thr, args$Chr, args$Exclude, args$coverage, features_to_parse[i]))
+    assign(paste(features_to_parse[i],'data', sep="_"), bedmethyl_processing(files_to_parse[i], args$Initial_position, args$Final_position, args$MZS_thr, args$Chr, args$Exclude, args$coverage, features_to_parse[i], args$strand))
 
   } else {
     assign(paste(features_to_parse[i],'data', sep="_"), list(data.frame(Reference= character(), Position=integer(), Difference=double(), Feature=character()),data.frame(Reference= character(), Position=integer(), Difference=double(), Feature=character())))
