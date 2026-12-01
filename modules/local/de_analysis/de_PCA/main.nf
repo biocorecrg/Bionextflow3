@@ -1,6 +1,6 @@
 process DE_PCA {
     tag "${meta.id}"
-    container 'ghcr.io/biocorecrg/biocorecrg_deseq:latest'
+    container 'ghcr.io/biocorecrg/biocorecrg_deseq:2.1.0'
 
     input:
     tuple val(meta), path(input_files)
