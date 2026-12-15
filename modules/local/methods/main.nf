@@ -16,6 +16,11 @@ process METHODS_SECTION {
     pipeline_methods.py -d methods_data.yml -m ${params_file} -t template.yml
  """
 
+  stub:
+  """
+  touch methods_description_mqc.yml
+  """
+
   output:
   //  path("*_output.yml"), emit: methods_section
   path ("methods_description_mqc.yml"), emit: methods_mqc
